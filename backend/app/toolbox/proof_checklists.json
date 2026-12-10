@@ -1,0 +1,27 @@
+{
+    "email": [
+        "Identified category and urgency level",
+        "Extracted clear action items or next steps",
+        "Draft reply avoids unverified promises and stays concise"
+    ],
+    "meetings": [
+        "Specified title, date/time, and duration",
+        "Checked for conflicts or noted scheduling trade-offs",
+        "Included a clear meeting agenda"
+    ],
+    "tasks": [
+        "Assigned a clear task type and priority (P0-P3)",
+        "Wrote concrete acceptance criteria",
+        "Created corresponding task database action"
+    ],
+    "reminders": [
+        "Included clear reminder message and target time",
+        "Aligned with workflow/cadence context",
+        "Created corresponding reminder database action"
+    ],
+    "docs": [
+        "Grounded strictly in provided document/prompt details",
+        "Covered summary, key points/trade-offs, and open questions",
+        "Highlighted missing context or ambiguities where relevant"
+    ]
+}
