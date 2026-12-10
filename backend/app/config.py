@@ -13,6 +13,13 @@ class Settings(BaseSettings):
     google_credentials_file: str = "credentials.json"
     google_token_file: str = "token.json"
 
+    trello_api_key: str = ""
+    trello_token: str = ""
+    trello_list_id: str = ""
+
+    reminder_email_to: str = ""
+    send_reminder_emails: bool = True
+
     database_url: str = "devpilot.db"
 
     model_config = SettingsConfigDict(
@@ -22,4 +29,4 @@ class Settings(BaseSettings):
     )
 
 
-settings = Settings()   
+settings = Settings()

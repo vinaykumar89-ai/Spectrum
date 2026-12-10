@@ -6,13 +6,21 @@ from typing import Any, Dict, List, Optional, Tuple
 from openai import OpenAI
 from app.config import settings
 from app.database import get_db
+from app.google_auth import get_gmail_service
 from app.google_services import (
     create_calendar_event,
     create_gmail_draft,
     fetch_recent_gmail_messages,
     fetch_upcoming_calendar_events,
+    send_gmail_message,
 )
 from app.models import ActionTaken, ChatResponse, ModelOverride, ProofItem
+from app.trello_service import (
+    archive_trello_cards_by_title_prefix,
+    create_trello_card,
+    fetch_trello_cards,
+    is_trello_configured,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 PLAYBOOKS_DIR = BASE_DIR / "playbooks"
@@ -79,15 +87,27 @@ def route_playbook(message: str, playbook_hint: Optional[str], has_doc: bool) ->
         return "meetings"
     if any(k in text for k in ["email", "inbox", "reply", "respond", "pr #", "pull request", "oncall", "sev-", "thread"]):
         return "email"
-    if any(k in text for k in ["task", "ticket", "issue", "bug", "feature", "create a task", "add task", "jira", "linear"]):
+    if any(k in text for k in ["task", "ticket", "issue", "bug", "feature", "create a task", "add task", "jira", "linear", "trello"]):
         return "tasks"
 
     return "tasks"
 
 
+def _get_default_gmail_address() -> str:
+    if settings.reminder_email_to.strip():
+        return settings.reminder_email_to.strip()
+    try:
+        service = get_gmail_service(interactive=False)
+        profile = service.users().getProfile(userId="me").execute()
+        return profile.get("emailAddress", "")
+    except Exception:
+        return ""
+
+
 def get_workspace_context() -> str:
     live_emails: List[Dict[str, Any]] = []
     live_calendar: List[Dict[str, Any]] = []
+    live_trello: List[Dict[str, Any]] = []
 
     try:
         live_emails = fetch_recent_gmail_messages(max_results=5, query="in:inbox")
@@ -99,6 +119,11 @@ def get_workspace_context() -> str:
     except Exception:
         live_calendar = []
 
+    try:
+        live_trello = fetch_trello_cards()[:8]
+    except Exception:
+        live_trello = []
+
     with get_db() as conn:
         db_emails = [dict(r) for r in conn.execute("SELECT id, sender, subject, category, urgency, is_read FROM emails ORDER BY id DESC LIMIT 5").fetchall()]
         db_meetings = [dict(r) for r in conn.execute("SELECT id, title, start_time, duration_mins, status FROM meetings ORDER BY start_time ASC LIMIT 5").fetchall()]
@@ -109,6 +134,7 @@ def get_workspace_context() -> str:
         {
             "live_gmail_inbox": live_emails,
             "live_google_calendar": live_calendar,
+            "live_trello_cards": live_trello,
             "local_cached_emails": db_emails,
             "local_cached_meetings": db_meetings,
             "open_tasks": tasks,
@@ -218,6 +244,18 @@ def apply_db_actions(db_actions: Any) -> List[ActionTaken]:
                         priority = str(payload.get("priority", "P2")).strip()
                         ac = str(payload.get("acceptance_criteria", "")).strip()
                         status = str(payload.get("status", "todo")).strip()
+
+                        trello_info = ""
+                        if is_trello_configured():
+                            try:
+                                card_title = f"[{priority}] {title}"
+                                card_desc = f"Type: {task_type}\nStatus: {status}\nAcceptance Criteria:\n{ac}"
+                                created_card = create_trello_card(card_title, card_desc)
+                                if created_card.get("url"):
+                                    trello_info = f" (Trello: {created_card['url']})"
+                            except Exception as exc:
+                                trello_info = f" [Trello error: {exc}]"
+
                         cursor.execute(
                             """
                             INSERT INTO tasks (title, task_type, priority, acceptance_criteria, status)
@@ -225,7 +263,13 @@ def apply_db_actions(db_actions: Any) -> List[ActionTaken]:
                             """,
                             (title, task_type, priority, ac, status),
                         )
-                        applied.append(ActionTaken(table="tasks", action="created", summary=f"Task created: {title} ({priority})"))
+                        applied.append(
+                            ActionTaken(
+                                table="tasks",
+                                action="created",
+                                summary=f"Task created: {title} ({priority}){trello_info}",
+                            )
+                        )
                 elif operation in {"delete", "remove"}:
                     task_id = payload.get("id") or payload.get("task_id")
                     if task_id:
@@ -233,7 +277,14 @@ def apply_db_actions(db_actions: Any) -> List[ActionTaken]:
                         applied.append(ActionTaken(table="tasks", action="deleted", summary=f"Deleted task #{task_id}"))
                 elif operation in {"delete_all", "clear"}:
                     cursor.execute("DELETE FROM tasks")
-                    applied.append(ActionTaken(table="tasks", action="deleted_all", summary="Deleted all tasks"))
+                    archived_count = 0
+                    if is_trello_configured():
+                        try:
+                            archived_count = archive_trello_cards_by_title_prefix("")
+                        except Exception:
+                            archived_count = 0
+                    suffix = f" & archived {archived_count} Trello card(s)" if archived_count else ""
+                    applied.append(ActionTaken(table="tasks", action="deleted_all", summary=f"Deleted all tasks{suffix}"))
 
             elif table == "meetings":
                 if operation in {"insert", "create", "add", "schedule"}:
@@ -288,7 +339,34 @@ def apply_db_actions(db_actions: Any) -> List[ActionTaken]:
                             """,
                             (message, remind_at, trigger_rule),
                         )
-                        applied.append(ActionTaken(table="reminders", action="created", summary=f"Reminder set: {message} ({remind_at})"))
+
+                        email_note = ""
+                        if settings.send_reminder_emails:
+                            recipient = _get_default_gmail_address()
+                            if recipient:
+                                try:
+                                    email_body = (
+                                        f"DevPilot AI Reminder\n\n"
+                                        f"Reminder: {message}\n"
+                                        f"Scheduled Time: {remind_at}\n"
+                                        f"Cadence / Rule: {trigger_rule or 'Standard follow-up'}\n"
+                                    )
+                                    send_gmail_message(
+                                        to_email=recipient,
+                                        subject=f"[DevPilot Reminder] {message[:60]}",
+                                        body=email_body,
+                                    )
+                                    email_note = f" + Gmail sent to {recipient}"
+                                except Exception as exc:
+                                    email_note = f" [Gmail reminder error: {exc}]"
+
+                        applied.append(
+                            ActionTaken(
+                                table="reminders",
+                                action="created",
+                                summary=f"Reminder set: {message} ({remind_at}){email_note}",
+                            )
+                        )
                 elif operation in {"delete", "remove"}:
                     reminder_id = payload.get("id") or payload.get("reminder_id")
                     if reminder_id:
@@ -297,25 +375,33 @@ def apply_db_actions(db_actions: Any) -> List[ActionTaken]:
                 elif operation in {"delete_all", "clear"}:
                     cursor.execute("DELETE FROM reminders")
                     applied.append(ActionTaken(table="reminders", action="deleted_all", summary="Deleted all reminders"))
-
+            
             elif table == "emails" and operation in {"draft_reply", "update_draft"}:
-                email_id = payload.get("email_id")
+                raw_email_id = payload.get("email_id")
                 draft_reply = str(payload.get("draft_reply", "")).strip()
                 to_email = str(payload.get("to_email", "")).strip()
                 subject = str(payload.get("subject", "Re: Engineering Update")).strip()
-                thread_id = payload.get("thread_id")
+                thread_id = str(payload.get("thread_id") or "").strip() or None
+
+                numeric_email_id: Optional[int] = None
+                if raw_email_id is not None and str(raw_email_id).strip().isdigit():
+                    numeric_email_id = int(str(raw_email_id).strip())
 
                 if draft_reply:
-                    if email_id:
-                        row = conn.execute("SELECT sender, subject FROM emails WHERE id = ?", (int(email_id),)).fetchone()
+                    if numeric_email_id is not None:
+                        row = conn.execute(
+                            "SELECT sender, subject FROM emails WHERE id = ?",
+                            (numeric_email_id,),
+                        ).fetchone()
                         if row:
                             if not to_email:
                                 to_email = row["sender"]
                             if subject == "Re: Engineering Update" and row["subject"]:
-                                subject = f"Re: {row['subject']}"
-                        cursor.execute(
+                                subj = row["subject"]
+                                subject = subj if subj.lower().startswith("re:") else f"Re: {subj}"
+                        conn.execute(
                             "UPDATE emails SET draft_reply = ? WHERE id = ?",
-                            (draft_reply, int(email_id)),
+                            (draft_reply, numeric_email_id),
                         )
 
                     if to_email:
@@ -334,14 +420,21 @@ def apply_db_actions(db_actions: Any) -> List[ActionTaken]:
                                 )
                             )
                             continue
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            applied.append(
+                                ActionTaken(
+                                    table="emails",
+                                    action="draft_saved",
+                                    summary=f"Saved local draft; Gmail draft failed ({exc})",
+                                )
+                            )
+                            continue
 
                     applied.append(
                         ActionTaken(
                             table="emails",
                             action="draft_saved",
-                            summary=f"Draft reply saved for email #{email_id or 'item'}",
+                            summary=f"Draft reply saved for email #{numeric_email_id or raw_email_id or 'item'}",
                         )
                     )
 
@@ -431,10 +524,10 @@ Rules for db_actions:
 - For meetings: data should include {{"title": "...", "start_time": "YYYY-MM-DDTHH:MM:SS", "duration_mins": 30, "attendees": "...", "agenda": "..."}}.
 - For reminders: data should include {{"message": "...", "remind_at": "YYYY-MM-DDTHH:MM:SS", "trigger_rule": "..."}}.
 - For deleting tasks, meetings, or reminders: use action "delete" with {{"id": 1}} or action "delete_all" with {{}}.
-- For emails: data should include {{"email_id": 1, "to_email": "...", "subject": "...", "draft_reply": "..."}} (saved as a Gmail Draft).
+- For emails: data should include {{"email_id": 1, "to_email": "recipient@example.com", "subject": "Re: ...", "thread_id": "optional_gmail_thread_id", "draft_reply": "..."}}. Use the exact sender email from the target message (or the recipient explicitly requested by the user) as "to_email", and only set "email_id" to an integer if matching a local cached email id.
 """
 
-    user_prompt = f"""Current Workspace & Live Google Context:
+    user_prompt = f"""Current Workspace & Live Integrations Context:
 {workspace_ctx}
 
 User Request:
