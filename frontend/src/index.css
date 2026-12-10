@@ -2,27 +2,116 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+    --bg: #070809;
+    --ink: #f4f3f0;
+    --ink-2: #8f9299;
+    --ink-3: #4e535a;
+    --line: #191c20;
+    --accent: #e0231c;
+    --hot: #ff6a3d;
+    --mono: 'SF Mono', ui-monospace, Menlo, monospace;
+    --disp: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+}
+
 @layer base {
+
+    html,
     body {
-        background-color: #090d16;
-        color: #f1f5f9;
+        background-color: #070709;
+        color: var(--ink);
+        font-family: var(--disp);
+        -webkit-font-smoothing: antialiased;
+        overflow-x: clip;
     }
 
     ::-webkit-scrollbar {
-        width: 6px;
-        height: 6px;
+        width: 5px;
+        height: 5px;
     }
 
     ::-webkit-scrollbar-track {
-        background: #0f172a;
+        background: #070809;
     }
 
     ::-webkit-scrollbar-thumb {
-        background: #334155;
+        background: rgba(255, 255, 255, 0.14);
         border-radius: 9999px;
     }
 
     ::-webkit-scrollbar-thumb:hover {
-        background: #475569;
+        background: rgba(224, 35, 28, 0.55);
     }
+}
+
+.kp-grid {
+    background: repeating-linear-gradient(90deg,
+            rgba(255, 255, 255, 0.028) 0 1px,
+            transparent 1px calc(100% / 12));
+    mask-image: linear-gradient(180deg, transparent, #000 10%, #000 90%, transparent);
+    -webkit-mask-image: linear-gradient(180deg, transparent, #000 10%, #000 90%, transparent);
+}
+
+.kp-rail-btn::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 0;
+    height: 1px;
+    background: #e0231c;
+    transition: width 0.35s cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+.kp-rail-btn[aria-current='true'] {
+    color: #f4f3f0;
+}
+
+.kp-rail-btn[aria-current='true']::before {
+    width: 12px;
+}
+
+.keycap-btn {
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: linear-gradient(180deg, rgba(28, 32, 40, 0.92), rgba(15, 18, 23, 0.96));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 0 rgba(0, 0, 0, 0.65);
+    transition: transform 80ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 180ms ease;
+}
+
+.keycap-btn:hover {
+    border-color: rgba(224, 35, 28, 0.55);
+}
+
+.keycap-btn:active {
+    transform: translateY(2px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 0 rgba(0, 0, 0, 0.65);
+}
+
+.keycap-btn-accent {
+    border: 1px solid rgba(255, 106, 61, 0.48);
+    background: linear-gradient(180deg, #e0231c, #b51914);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 3px 0 rgba(78, 10, 8, 0.9);
+    transition: transform 80ms cubic-bezier(0.2, 0.8, 0.2, 1), filter 180ms ease;
+}
+
+.keycap-btn-accent:hover {
+    filter: brightness(1.08);
+}
+
+.keycap-btn-accent:active {
+    transform: translateY(2px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 0 rgba(78, 10, 8, 0.9);
+}
+
+.chapter-overlay {
+    pointer-events: none !important;
+}
+
+.chapter-overlay[data-active='false'],
+.chapter-overlay[data-active='false'] * {
+    pointer-events: none !important;
+}
+
+.chapter-overlay[data-active='true'] .chapter-interactive {
+    pointer-events: auto;
 }

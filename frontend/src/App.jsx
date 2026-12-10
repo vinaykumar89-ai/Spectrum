@@ -1,10 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { X, Cpu, BellRing, CheckCircle2, Clock } from 'lucide-react';
-import Sidebar from './components/Sidebar';
-import CommandCenter from './components/CommandCenter';
-import ProofInspector from './components/ProofInspector';
-import WorkspacePanels from './components/WorkspacePanels';
-import PlaybookViewer from './components/PlaybookViewer';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { X, BellRing, CheckCircle2, Clock } from 'lucide-react';
+import KeyboardStageCanvas from './components/KeyboardStageCanvas';
+import TactileHud from './components/TactileHud';
 import { api } from './api/client';
 
 const PROVIDER_PRESETS = [
@@ -34,10 +31,19 @@ function playAlertBeep() {
 }
 
 export default function App() {
-    const [activeTab, setActiveTab] = useState('assistant');
+    const targetProgress = useRef(0);
+    const currentProgress = useRef(0);
+    const overlayRefs = useRef([]);
+    const counterRef = useRef(null);
+    const progressBarRef = useRef(null);
+    const railBtnRefs = useRef([]);
+    const triggerKeyPressRef = useRef(null);
+
+    const [sceneReady, setSceneReady] = useState(false);
     const [backendStatus, setBackendStatus] = useState('checking');
     const [defaultModel, setDefaultModel] = useState('');
     const [latestResult, setLatestResult] = useState(null);
+    const [presetRequest, setPresetRequest] = useState(null);
 
     const [emails, setEmails] = useState([]);
     const [tasks, setTasks] = useState([]);
@@ -55,7 +61,16 @@ export default function App() {
     const [overrideApiKey, setOverrideApiKey] = useState('');
     const [activeOverride, setActiveOverride] = useState(null);
 
-    async function refreshWorkspace() {
+    const handleSceneReady = useCallback(() => {
+        requestAnimationFrame(() => setSceneReady(true));
+    }, []);
+
+    useEffect(() => {
+        const safety = setTimeout(() => setSceneReady(true), 1200);
+        return () => clearTimeout(safety);
+    }, []);
+
+    const refreshWorkspace = useCallback(async () => {
         try {
             const [eRes, tRes, mRes, rRes] = await Promise.all([
                 api.getEmails(),
@@ -70,9 +85,9 @@ export default function App() {
         } catch {
             // handled via health check
         }
-    }
+    }, []);
 
-    async function checkHealth() {
+    const checkHealth = useCallback(async () => {
         try {
             const h = await api.getHealth();
             setBackendStatus('online');
@@ -80,7 +95,7 @@ export default function App() {
         } catch {
             setBackendStatus('offline');
         }
-    }
+    }, []);
 
     useEffect(() => {
         checkHealth();
@@ -89,6 +104,30 @@ export default function App() {
         if ('Notification' in window && Notification.permission === 'default') {
             Notification.requestPermission().catch(() => { });
         }
+    }, [checkHealth, refreshWorkspace]);
+
+    // Passive window scroll tracking via mutable ref (zero React state updates on scroll)
+    useEffect(() => {
+        const onScroll = () => {
+            const maxScroll =
+                document.documentElement.scrollHeight - window.innerHeight;
+            if (maxScroll <= 0) {
+                targetProgress.current = 0;
+                return;
+            }
+            targetProgress.current = Math.min(
+                1,
+                Math.max(0, window.scrollY / maxScroll)
+            );
+        };
+
+        onScroll();
+        window.addEventListener('scroll', onScroll, { passive: true });
+        window.addEventListener('resize', onScroll, { passive: true });
+        return () => {
+            window.removeEventListener('scroll', onScroll);
+            window.removeEventListener('resize', onScroll);
+        };
     }, []);
 
     // Poll every 5 seconds to pop up any reminder whose remind_at time has arrived
@@ -124,6 +163,38 @@ export default function App() {
         return () => clearInterval(timer);
     }, [reminders]);
 
+    const jumpToProgress = useCallback((progress) => {
+        const maxScroll =
+            document.documentElement.scrollHeight - window.innerHeight;
+        if (maxScroll <= 0) return;
+        window.scrollTo({
+            top: Math.min(1, Math.max(0, progress)) * maxScroll,
+            behavior: 'smooth',
+        });
+    }, []);
+
+    const handleKeyFeedback = useCallback((selector) => {
+        triggerKeyPressRef.current?.(selector);
+    }, []);
+
+    const handleKeyAction = useCallback(
+        (action) => {
+            if (!action) return;
+            if (action.type === 'scroll') {
+                jumpToProgress(action.progress);
+            } else if (action.type === 'modal') {
+                setModelModalOpen(true);
+            } else if (action.type === 'refresh') {
+                checkHealth();
+                refreshWorkspace();
+            } else if (action.type === 'preset') {
+                setPresetRequest({ index: action.index, nonce: Date.now() });
+                jumpToProgress(0.36);
+            }
+        },
+        [jumpToProgress, checkHealth, refreshWorkspace]
+    );
+
     async function handleCompletePopupReminder() {
         if (!activePopupReminder) return;
         const targetId = activePopupReminder.id;
@@ -142,6 +213,7 @@ export default function App() {
 
     function applyModelOverride(e) {
         e.preventDefault();
+        handleKeyFeedback('enter');
         const cleaned = {
             base_url: overrideBaseUrl.trim() || null,
             model: overrideModel.trim() || null,
@@ -153,6 +225,7 @@ export default function App() {
     }
 
     function clearModelOverride() {
+        handleKeyFeedback('bspc');
         setOverrideBaseUrl('');
         setOverrideModel('');
         setOverrideApiKey('');
@@ -163,103 +236,94 @@ export default function App() {
     const openTasksCount = tasks.filter((t) => t.status !== 'done').length;
 
     return (
-        <div className="min-h-screen bg-surface-950 text-slate-100 flex flex-col lg:flex-row">
-            <Sidebar
-                activeTab={activeTab}
-                setActiveTab={setActiveTab}
-                backendStatus={backendStatus}
-                activeModelLabel={activeOverride?.model || defaultModel}
-                onOpenModelModal={() => setModelModalOpen(true)}
-                counts={{ openTasks: openTasksCount }}
-            />
-
-            <main className="flex-1 p-4 lg:p-6 max-w-7xl w-full mx-auto space-y-5">
-                <header className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/90">
-                    <div>
-                        <h2 className="text-xl font-bold text-white">
-                            {activeTab === 'assistant' && 'AI Delegation Hub'}
-                            {activeTab === 'workspace' && 'Software Engineer Workspace'}
-                            {activeTab === 'playbooks' && 'Playbooks & Toolbox Editor'}
-                        </h2>
-                        <p className="text-xs text-slate-400">
-                            Single orchestrator + modular Markdown playbooks + reusable templates + proof verification
-                        </p>
-                    </div>
-
-                    <button
-                        onClick={() => setModelModalOpen(true)}
-                        className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-medium text-slate-200 border border-slate-700"
-                    >
-                        <Cpu className="w-3.5 h-3.5 text-indigo-400" />
-                        {activeOverride?.model || defaultModel || 'Model Config'}
-                    </button>
-                </header>
-
-                {activeTab === 'assistant' && (
-                    <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
-                        <div className="xl:col-span-2">
-                            <CommandCenter
-                                onResult={setLatestResult}
-                                onWorkspaceMutated={refreshWorkspace}
-                                modelOverride={activeOverride}
-                            />
-                        </div>
-                        <div className="xl:col-span-1">
-                            <ProofInspector latestResult={latestResult} />
-                        </div>
-                    </div>
-                )}
-
-                {activeTab === 'workspace' && (
-                    <WorkspacePanels
-                        emails={emails}
-                        tasks={tasks}
-                        meetings={meetings}
-                        reminders={reminders}
-                        onRefresh={refreshWorkspace}
+        <div className="relative h-[520vh] bg-[#070809] text-[#f4f3f0] selection:bg-[#e0231c] selection:text-white">
+            <div className="fixed inset-0 h-[100dvh] w-screen overflow-hidden">
+                <div
+                    className={`h-full w-full transition-opacity duration-300 ease-out ${
+                        sceneReady ? 'opacity-100' : 'opacity-0'
+                    }`}
+                >
+                    <KeyboardStageCanvas
+                        targetProgress={targetProgress}
+                        currentProgress={currentProgress}
+                        overlayRefs={overlayRefs}
+                        counterRef={counterRef}
+                        progressBarRef={progressBarRef}
+                        railBtnRefs={railBtnRefs}
+                        triggerKeyPressRef={triggerKeyPressRef}
+                        onKeyAction={handleKeyAction}
+                        onReady={handleSceneReady}
                     />
-                )}
+                </div>
 
-                {activeTab === 'playbooks' && <PlaybookViewer />}
-            </main>
+                <TactileHud
+                    overlayRefs={overlayRefs}
+                    counterRef={counterRef}
+                    progressBarRef={progressBarRef}
+                    railBtnRefs={railBtnRefs}
+                    onJumpToProgress={jumpToProgress}
+                    onKeyFeedback={handleKeyFeedback}
+                    backendStatus={backendStatus}
+                    activeModelLabel={activeOverride?.model || defaultModel}
+                    onOpenModelModal={() => setModelModalOpen(true)}
+                    counts={{
+                        openTasks: openTasksCount,
+                        emails: emails.length,
+                        tasks: tasks.length,
+                        meetings: meetings.length,
+                        reminders: reminders.length,
+                    }}
+                    latestResult={latestResult}
+                    setLatestResult={setLatestResult}
+                    emails={emails}
+                    tasks={tasks}
+                    meetings={meetings}
+                    reminders={reminders}
+                    refreshWorkspace={refreshWorkspace}
+                    activeOverride={activeOverride}
+                    presetRequest={presetRequest}
+                    sceneReady={sceneReady}
+                />
+            </div>
 
             {/* LIVE REMINDER POP-UP MODAL */}
             {activePopupReminder && (
-                <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-                    <div className="w-full max-w-md rounded-2xl bg-slate-900 border-2 border-amber-500/70 shadow-2xl shadow-amber-500/20 p-5 space-y-4 animate-bounce-once">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md">
+                    <div className="w-full max-w-md space-y-4 rounded-xl border border-[#e0231c]/60 bg-[#0b0d11] p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
                         <div className="flex items-start justify-between gap-3">
                             <div className="flex items-center gap-2.5">
-                                <div className="p-2 rounded-xl bg-amber-500/20 text-amber-400">
-                                    <BellRing className="w-5 h-5" />
+                                <div className="rounded-lg border border-[#e0231c]/40 bg-[#e0231c]/15 p-2 text-[#ff6a3d]">
+                                    <BellRing className="h-5 w-5" />
                                 </div>
                                 <div>
-                                    <span className="text-[11px] font-mono uppercase tracking-wider text-amber-400">
+                                    <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#ff6a3d]">
                                         Reminder Due Now
                                     </span>
-                                    <h3 className="text-base font-bold text-white">
+                                    <h3 className="text-base font-semibold text-[#f4f3f0]">
                                         DevPilot Alert
                                     </h3>
                                 </div>
                             </div>
                             <button
+                                type="button"
                                 onClick={() => handleSnoozePopupReminder(1)}
-                                className="text-slate-400 hover:text-white"
+                                className="text-[#8f9299] hover:text-[#f4f3f0]"
                                 title="Snooze 1 minute"
                             >
-                                <X className="w-5 h-5" />
+                                <X className="h-5 w-5" />
                             </button>
                         </div>
 
-                        <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-1.5">
-                            <p className="text-sm font-medium text-white">
+                        <div className="space-y-1.5 rounded-lg border border-white/10 bg-[#070809] p-3.5">
+                            <p className="text-sm font-medium text-[#f4f3f0]">
                                 {activePopupReminder.message}
                             </p>
-                            <div className="flex items-center gap-1.5 text-xs font-mono text-amber-300">
-                                <Clock className="w-3.5 h-3.5" />
+                            <div className="flex items-center gap-1.5 font-mono text-xs text-[#ff6a3d]">
+                                <Clock className="h-3.5 w-3.5" />
                                 <span>Scheduled: {activePopupReminder.remind_at}</span>
                             </div>
                             {activePopupReminder.trigger_rule && (
-                                <div className="text-[11px] text-slate-400">
+                                <div className="text-[11px] text-[#8f9299]">
                                     Rule: {activePopupReminder.trigger_rule}
                                 </div>
                             )}
@@ -269,16 +333,16 @@ export default function App() {
                             <button
                                 type="button"
                                 onClick={() => handleSnoozePopupReminder(1)}
-                                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700"
+                                className="keycap-btn rounded px-3.5 py-2 font-mono text-xs text-[#f4f3f0]"
                             >
                                 Snooze 1 min
                             </button>
                             <button
                                 type="button"
                                 onClick={handleCompletePopupReminder}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
+                                className="keycap-btn-accent inline-flex items-center gap-1.5 rounded px-4 py-2 font-mono text-xs font-medium text-white"
                             >
-                                <CheckCircle2 className="w-4 h-4" />
+                                <CheckCircle2 className="h-4 w-4" />
                                 Mark Done
                             </button>
                         </div>
@@ -287,17 +351,18 @@ export default function App() {
             )}
 
             {modelModalOpen && (
-                <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-                    <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 space-y-4">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md">
+                    <div className="w-full max-w-md space-y-4 rounded-xl border border-white/12 bg-[#0b0d11] p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
                         <div className="flex items-center justify-between">
-                            <h3 className="text-base font-semibold text-white">
+                            <h3 className="text-base font-semibold tracking-tight text-[#f4f3f0]">
                                 Hot-Swap OpenAI-Compatible Endpoint
                             </h3>
                             <button
+                                type="button"
                                 onClick={() => setModelModalOpen(false)}
-                                className="text-slate-400 hover:text-white"
+                                className="text-[#8f9299] hover:text-[#f4f3f0]"
                             >
-                                <X className="w-5 h-5" />
+                                <X className="h-5 w-5" />
                             </button>
                         </div>
 
@@ -307,10 +372,11 @@ export default function App() {
                                     key={p.label}
                                     type="button"
                                     onClick={() => {
+                                        handleKeyFeedback('lshift');
                                         setOverrideBaseUrl(p.baseUrl);
                                         setOverrideModel(p.model);
                                     }}
-                                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700"
+                                    className="keycap-btn rounded px-2.5 py-1 font-mono text-[11px] text-[#f4f3f0]"
                                 >
                                     {p.label}
                                 </button>
@@ -319,35 +385,41 @@ export default function App() {
 
                         <form onSubmit={applyModelOverride} className="space-y-3">
                             <div>
-                                <label className="block text-xs text-slate-400 mb-1">Base URL</label>
+                                <label className="mb-1 block font-mono text-[10px] uppercase tracking-[0.18em] text-[#8f9299]">
+                                    Base URL
+                                </label>
                                 <input
                                     type="text"
                                     value={overrideBaseUrl}
                                     onChange={(e) => setOverrideBaseUrl(e.target.value)}
                                     placeholder="Leave blank to use .env default"
-                                    className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs font-mono text-slate-100"
+                                    className="w-full rounded border border-white/12 bg-[#070809] px-3 py-2 font-mono text-xs text-[#f4f3f0] focus:border-[#e0231c] focus:outline-none"
                                 />
                             </div>
 
                             <div>
-                                <label className="block text-xs text-slate-400 mb-1">Model ID</label>
+                                <label className="mb-1 block font-mono text-[10px] uppercase tracking-[0.18em] text-[#8f9299]">
+                                    Model ID
+                                </label>
                                 <input
                                     type="text"
                                     value={overrideModel}
                                     onChange={(e) => setOverrideModel(e.target.value)}
                                     placeholder="e.g. gpt-4o-mini, llama-3.3-70b-versatile"
-                                    className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs font-mono text-slate-100"
+                                    className="w-full rounded border border-white/12 bg-[#070809] px-3 py-2 font-mono text-xs text-[#f4f3f0] focus:border-[#e0231c] focus:outline-none"
                                 />
                             </div>
 
                             <div>
-                                <label className="block text-xs text-slate-400 mb-1">API Key</label>
+                                <label className="mb-1 block font-mono text-[10px] uppercase tracking-[0.18em] text-[#8f9299]">
+                                    API Key
+                                </label>
                                 <input
                                     type="password"
                                     value={overrideApiKey}
                                     onChange={(e) => setOverrideApiKey(e.target.value)}
                                     placeholder="Leave blank to use .env LLM_API_KEY"
-                                    className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs font-mono text-slate-100"
+                                    className="w-full rounded border border-white/12 bg-[#070809] px-3 py-2 font-mono text-xs text-[#f4f3f0] focus:border-[#e0231c] focus:outline-none"
                                 />
                             </div>
 
@@ -355,13 +427,13 @@ export default function App() {
                                 <button
                                     type="button"
                                     onClick={clearModelOverride}
-                                    className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+                                    className="keycap-btn rounded px-3 py-2 font-mono text-xs text-[#8f9299]"
                                 >
                                     Reset to .env
                                 </button>
                                 <button
                                     type="submit"
-                                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                                    className="keycap-btn-accent rounded px-4 py-2 font-mono text-xs font-medium text-white"
                                 >
                                     Apply Endpoint
                                 </button>

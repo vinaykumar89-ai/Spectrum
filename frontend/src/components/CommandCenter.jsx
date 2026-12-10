@@ -3,12 +3,14 @@ import {
     Send,
     Play,
     FileText,
+    Paperclip,
     Sparkles,
     CheckCircle2,
     Database,
     Loader2,
     Mic,
     MicOff,
+    X,
 } from 'lucide-react';
 import { api } from '../api/client';
 
@@ -45,12 +47,20 @@ const QUICK_PRESETS = [
     },
 ];
 
-export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverride }) {
+export default function CommandCenter({
+    onResult,
+    onWorkspaceMutated,
+    modelOverride,
+    onKeyFeedback,
+    presetRequest,
+}) {
     const [message, setMessage] = useState('');
     const [playbookHint, setPlaybookHint] = useState('auto');
     const [documentText, setDocumentText] = useState('');
+    const [documentName, setDocumentName] = useState('');
     const [showDocInput, setShowDocInput] = useState(false);
     const [loading, setLoading] = useState(false);
+    const [uploading, setUploading] = useState(false);
     const [error, setError] = useState('');
     const [result, setResult] = useState(null);
 
@@ -59,6 +69,30 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
     const [speechSupported, setSpeechSupported] = useState(false);
     const recognitionRef = useRef(null);
     const baseTextRef = useRef('');
+    const messageRef = useRef(message);
+    const isMountedRef = useRef(true);
+
+    messageRef.current = message;
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!presetRequest) return;
+        const preset = QUICK_PRESETS[presetRequest.index];
+        if (preset) {
+            setError('');
+            setPlaybookHint(preset.playbook);
+            setMessage(preset.prompt);
+            if (preset.playbook === 'docs') {
+                setShowDocInput(true);
+            }
+        }
+    }, [presetRequest]);
 
     useEffect(() => {
         const SpeechRecognition =
@@ -72,33 +106,50 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
         recognition.interimResults = true;
 
         recognition.onstart = () => {
+            if (!isMountedRef.current) return;
             setIsListening(true);
-            baseTextRef.current = message.trim();
+            baseTextRef.current = messageRef.current.trim();
         };
 
         recognition.onresult = (event) => {
-            let transcript = '';
+            if (!isMountedRef.current) return;
+            const segments = [];
             for (let i = 0; i < event.results.length; i += 1) {
-                transcript += event.results[i][0].transcript;
+                const text = event.results[i]?.[0]?.transcript;
+                if (text) segments.push(text.trim());
             }
-            const cleanTranscript = transcript.trim();
+            const cleanTranscript = segments.join(' ').replace(/\s+/g, ' ').trim();
             const combined = baseTextRef.current
-                ? `${baseTextRef.current} ${cleanTranscript}`
+                ? cleanTranscript
+                    ? `${baseTextRef.current} ${cleanTranscript}`
+                    : baseTextRef.current
                 : cleanTranscript;
             setMessage(combined);
         };
 
-        recognition.onerror = () => {
+        recognition.onerror = (event) => {
+            if (!isMountedRef.current) return;
             setIsListening(false);
+            if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
+                setError('Microphone permission denied. Allow mic access or type your prompt.');
+            } else if (event?.error === 'audio-capture') {
+                setError('No microphone detected for voice input.');
+            }
         };
 
         recognition.onend = () => {
+            if (!isMountedRef.current) return;
             setIsListening(false);
         };
 
         recognitionRef.current = recognition;
 
         return () => {
+            recognition.onstart = null;
+            recognition.onresult = null;
+            recognition.onerror = null;
+            recognition.onend = null;
+            recognitionRef.current = null;
             try {
                 recognition.stop();
             } catch {
@@ -109,11 +160,16 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
 
     function toggleVoiceInput() {
         if (!recognitionRef.current) return;
+        setError('');
         if (isListening) {
-            recognitionRef.current.stop();
+            try {
+                recognitionRef.current.stop();
+            } catch {
+                // ignore stop error
+            }
             setIsListening(false);
         } else {
-            baseTextRef.current = message.trim();
+            baseTextRef.current = messageRef.current.trim();
             try {
                 recognitionRef.current.start();
             } catch {
@@ -122,12 +178,42 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
         }
     }
 
-    async function handleSubmit(e) {
-        e.preventDefault();
-        if (!message.trim() || loading) return;
+    async function handleDocUpload(e) {
+        const file = e.target.files?.[0];
+        if (!file || uploading) return;
+        setUploading(true);
+        setError('');
+        try {
+            const res = await api.uploadDoc(file);
+            if (!isMountedRef.current) return;
+            setDocumentText(res.text || '');
+            setDocumentName(res.filename || file.name);
+            setShowDocInput(true);
+            if (playbookHint === 'auto') {
+                setPlaybookHint('docs');
+            }
+        } catch (err) {
+            if (!isMountedRef.current) return;
+            setError(err?.message || 'Document upload failed');
+        } finally {
+            if (isMountedRef.current) {
+                setUploading(false);
+            }
+            e.target.value = '';
+        }
+    }
+
+    async function submitPrompt() {
+        const trimmedMessage = messageRef.current.trim();
+        if (!trimmedMessage || loading) return;
+        onKeyFeedback?.('enter');
 
         if (isListening && recognitionRef.current) {
-            recognitionRef.current.stop();
+            try {
+                recognitionRef.current.stop();
+            } catch {
+                // ignore stop error
+            }
             setIsListening(false);
         }
 
@@ -136,24 +222,35 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
 
         try {
             const res = await api.sendChat({
-                message: message.trim(),
+                message: trimmedMessage,
                 playbook_hint: playbookHint,
-                document_text: documentText,
+                document_text: showDocInput ? documentText : '',
                 model_override: modelOverride || null,
             });
+            if (!isMountedRef.current) return;
             setResult(res);
             if (onResult) onResult(res);
-            if (res.actions_taken && res.actions_taken.length > 0 && onWorkspaceMutated) {
+            if (Array.isArray(res.actions_taken) && res.actions_taken.length > 0 && onWorkspaceMutated) {
                 onWorkspaceMutated();
             }
         } catch (err) {
-            setError(err.message || 'Failed to run delegation loop');
+            if (!isMountedRef.current) return;
+            setError(err?.message || 'Failed to run delegation loop');
         } finally {
-            setLoading(false);
+            if (isMountedRef.current) {
+                setLoading(false);
+            }
         }
     }
 
+    function handleSubmit(e) {
+        e.preventDefault();
+        submitPrompt();
+    }
+
     function applyPreset(preset) {
+        onKeyFeedback?.('command');
+        setError('');
         setPlaybookHint(preset.playbook);
         setMessage(preset.prompt);
         if (preset.playbook === 'docs') {
@@ -163,13 +260,13 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
 
     return (
         <div className="space-y-4">
-            <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-3">
+            <div className="rounded-xl border border-white/12 bg-[#0b0d11]/90 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                        <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                    <span className="inline-flex items-center gap-1.5 font-mono text-xs uppercase tracking-[0.16em] text-[#f4f3f0]">
+                        <Sparkles className="w-3.5 h-3.5 text-[#e0231c]" />
                         Quick Engineering Presets
                     </span>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-[#8f9299]">
                         Click a preset or speak/type your command
                     </span>
                 </div>
@@ -180,7 +277,7 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
                             key={preset.label}
                             type="button"
                             onClick={() => applyPreset(preset)}
-                            className="px-3 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700/80 transition"
+                            className="keycap-btn px-3 py-1.5 rounded font-mono text-[11px] font-medium text-[#f4f3f0]"
                         >
                             {preset.label}
                         </button>
@@ -190,18 +287,18 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
 
             <form
                 onSubmit={handleSubmit}
-                className="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3"
+                className="rounded-xl border border-white/12 bg-[#0b0d11]/90 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] space-y-3"
             >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                        <label htmlFor="playbook-select" className="text-xs text-slate-400">
+                        <label htmlFor="playbook-select" className="font-mono text-[11px] uppercase tracking-wider text-[#8f9299]">
                             Playbook Route:
                         </label>
                         <select
                             id="playbook-select"
                             value={playbookHint}
                             onChange={(e) => setPlaybookHint(e.target.value)}
-                            className="rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200"
+                            className="rounded bg-[#070809] border border-white/12 px-2.5 py-1.5 font-mono text-xs font-medium text-[#f4f3f0] focus:border-[#e0231c] focus:outline-none"
                         >
                             <option value="auto">Auto-Route (Smart)</option>
                             <option value="email">Email Triage & Drafts</option>
@@ -212,41 +309,86 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
                         </select>
                     </div>
 
-                    <button
-                        type="button"
-                        onClick={() => setShowDocInput((prev) => !prev)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 border border-slate-700"
-                    >
-                        <FileText className="w-3.5 h-3.5 text-indigo-400" />
-                        {showDocInput ? 'Hide Spec / Doc Input' : 'Attach Spec / Doc'}
-                    </button>
+                    <div className="flex items-center gap-2">
+                        <label className="keycap-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-mono text-xs font-medium text-[#f4f3f0] cursor-pointer">
+                            <Paperclip className="w-3.5 h-3.5 text-[#e0231c]" />
+                            <span>{uploading ? 'Parsing...' : 'Upload Doc'}</span>
+                            <input
+                                type="file"
+                                accept=".txt,.md,.pdf,.json,.log"
+                                onChange={handleDocUpload}
+                                disabled={uploading}
+                                className="hidden"
+                            />
+                        </label>
+
+                        <button
+                            type="button"
+                            onClick={() => {
+                                onKeyFeedback?.('d');
+                                setShowDocInput((prev) => !prev);
+                            }}
+                            className="keycap-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-mono text-xs font-medium text-[#f4f3f0]"
+                        >
+                            <FileText className="w-3.5 h-3.5 text-[#e0231c]" />
+                            {showDocInput ? 'Hide Spec / Doc Input' : 'Attach Spec / Doc'}
+                        </button>
+                    </div>
                 </div>
 
                 <textarea
                     rows={4}
                     value={message}
-                    onChange={(e) => setMessage(e.target.value)}
+                    onChange={(e) => {
+                        if (error) setError('');
+                        setMessage(e.target.value);
+                    }}
+                    onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            submitPrompt();
+                        }
+                    }}
                     placeholder="Ask DevPilot AI to triage emails, schedule a Google Calendar meeting, create a Trello task, set a reminder, or summarize a spec..."
-                    className="w-full rounded-xl bg-slate-950 border border-slate-800 focus:border-indigo-500 focus:outline-none p-3 text-sm text-slate-100 placeholder-slate-500"
+                    className="w-full rounded-lg bg-[#070809] border border-white/12 focus:border-[#e0231c] focus:outline-none p-3 text-sm text-[#f4f3f0] placeholder-[#4e535a]"
                 />
 
                 {showDocInput && (
-                    <div>
-                        <label className="block text-xs text-slate-400 mb-1">
-                            Technical Spec / RFC / Document Text
-                        </label>
+                    <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#8f9299]">
+                                Technical Spec / RFC / Document Text
+                                {documentName ? ` (${documentName})` : ''}
+                            </label>
+                            {(documentText || documentName) && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setDocumentText('');
+                                        setDocumentName('');
+                                    }}
+                                    className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-[#8f9299] hover:text-[#f4f3f0]"
+                                >
+                                    <X className="w-3 h-3" />
+                                    Clear
+                                </button>
+                            )}
+                        </div>
                         <textarea
                             rows={5}
                             value={documentText}
                             onChange={(e) => setDocumentText(e.target.value)}
                             placeholder="Paste an RFC, design doc, incident postmortem, or release notes here..."
-                            className="w-full rounded-xl bg-slate-950 border border-slate-800 focus:border-indigo-500 focus:outline-none p-3 text-xs font-mono text-slate-200 placeholder-slate-500"
+                            className="w-full rounded-lg bg-[#070809] border border-white/12 focus:border-[#e0231c] focus:outline-none p-3 text-xs font-mono text-[#f4f3f0] placeholder-[#4e535a]"
                         />
                     </div>
                 )}
 
                 {error && (
-                    <div className="rounded-xl bg-rose-950/60 border border-rose-800/80 px-3 py-2 text-xs text-rose-300">
+                    <div
+                        role="alert"
+                        className="rounded-lg bg-[#e0231c]/15 border border-[#e0231c]/45 px-3 py-2 text-xs text-[#ff6a3d]"
+                    >
                         {error}
                     </div>
                 )}
@@ -256,17 +398,20 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
                         {speechSupported && (
                             <button
                                 type="button"
-                                onClick={toggleVoiceInput}
+                                onClick={() => {
+                                    onKeyFeedback?.('a');
+                                    toggleVoiceInput();
+                                }}
                                 title={isListening ? 'Stop voice input' : 'Speak your prompt'}
-                                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition ${isListening
-                                    ? 'bg-rose-600/20 border-rose-500 text-rose-300 animate-pulse'
-                                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded font-mono text-xs font-medium transition ${isListening
+                                    ? 'keycap-btn-accent text-white animate-pulse'
+                                    : 'keycap-btn text-[#f4f3f0]'
                                     }`}
                             >
                                 {isListening ? (
-                                    <MicOff className="w-4 h-4 text-rose-400" />
+                                    <MicOff className="w-4 h-4 text-white" />
                                 ) : (
-                                    <Mic className="w-4 h-4 text-indigo-400" />
+                                    <Mic className="w-4 h-4 text-[#e0231c]" />
                                 )}
                                 {isListening ? 'Listening...' : 'Voice Input'}
                             </button>
@@ -276,7 +421,7 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
                     <button
                         type="submit"
                         disabled={loading || !message.trim()}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white transition"
+                        className="keycap-btn-accent inline-flex items-center gap-2 px-4 py-2 rounded font-mono text-xs uppercase tracking-[0.14em] font-semibold text-white disabled:opacity-45"
                     >
                         {loading ? (
                             <>
@@ -295,22 +440,25 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
             </form>
 
             {result && (
-                <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                <div
+                    aria-live="polite"
+                    className="rounded-xl border border-white/12 bg-[#0b0d11]/90 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] space-y-3"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#191c20]">
                         <div className="flex flex-wrap items-center gap-2">
-                            <span className="px-2.5 py-1 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-[11px] font-mono font-semibold text-indigo-300">
+                            <span className="px-2.5 py-1 rounded bg-[#e0231c]/15 border border-[#e0231c]/40 text-[11px] font-mono font-semibold text-[#ff6a3d]">
                                 playbook: {result.playbook_used}
                             </span>
                             {result.model_used && (
-                                <span className="px-2.5 py-1 rounded-md bg-slate-800 text-[11px] font-mono text-slate-300">
+                                <span className="px-2.5 py-1 rounded bg-[#070809] border border-white/10 text-[11px] font-mono text-[#f4f3f0]">
                                     model: {result.model_used}
                                 </span>
                             )}
                             {result.proof_passed !== undefined && (
                                 <span
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border ${result.proof_passed
-                                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                                        : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-mono font-medium border ${result.proof_passed
+                                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                        : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
                                         }`}
                                 >
                                     <CheckCircle2 className="w-3 h-3" />
@@ -320,7 +468,7 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
                         </div>
 
                         {Array.isArray(result.toolbox_loaded) && result.toolbox_loaded.length > 0 && (
-                            <div className="text-[11px] font-mono text-slate-400">
+                            <div className="text-[11px] font-mono text-[#8f9299]">
                                 toolbox: {result.toolbox_loaded.join(', ')}
                             </div>
                         )}
@@ -331,7 +479,7 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
                             {result.actions_taken.map((act, idx) => (
                                 <div
                                     key={idx}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-950/60 border border-emerald-700/60 text-xs text-emerald-200"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-950/60 border border-emerald-700/60 text-xs text-emerald-200"
                                 >
                                     <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                                     <span>{act.summary}</span>
@@ -340,7 +488,7 @@ export default function CommandCenter({ onResult, onWorkspaceMutated, modelOverr
                         </div>
                     )}
 
-                    <div className="rounded-xl bg-slate-950 border border-slate-800/90 p-3.5 text-sm text-slate-200 whitespace-pre-wrap leading-relaxed">
+                    <div className="rounded-lg bg-[#070809] border border-white/10 p-3.5 text-sm text-[#f4f3f0] whitespace-pre-wrap leading-relaxed">
                         {result.response_text}
                     </div>
                 </div>

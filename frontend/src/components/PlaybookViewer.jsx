@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Save, Check } from 'lucide-react';
 import { api } from '../api/client';
 
-export default function PlaybookViewer() {
+export default function PlaybookViewer({ onKeyFeedback }) {
     const [playbooks, setPlaybooks] = useState([]);
     const [toolbox, setToolbox] = useState([]);
     const [selectedName, setSelectedName] = useState('email');
@@ -22,12 +22,14 @@ export default function PlaybookViewer() {
     }, []);
 
     function handleSelectPlaybook(name) {
+        onKeyFeedback?.('playbooks');
         setSelectedName(name);
         const found = playbooks.find((p) => p.name === name);
         setEditorContent(found ? found.content : '');
     }
 
     async function handleSave() {
+        onKeyFeedback?.('enter');
         await api.updatePlaybook(selectedName, editorContent);
         setSavedToast(true);
         await loadAll();
@@ -36,16 +38,16 @@ export default function PlaybookViewer() {
 
     return (
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-            <div className="xl:col-span-2 rounded-xl bg-slate-900 border border-slate-800 p-4 space-y-3">
+            <div className="xl:col-span-2 rounded-xl border border-white/12 bg-[#0b0d11]/90 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap gap-1.5">
                         {playbooks.map((p) => (
                             <button
                                 key={p.name}
                                 onClick={() => handleSelectPlaybook(p.name)}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-mono transition ${selectedName === p.name
-                                    ? 'bg-indigo-600 text-white'
-                                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                className={`px-3 py-1.5 rounded font-mono text-xs transition ${selectedName === p.name
+                                    ? 'keycap-btn-accent text-white'
+                                    : 'keycap-btn text-[#8f9299] hover:text-[#f4f3f0]'
                                     }`}
                             >
                                 {p.name}.md
@@ -55,7 +57,7 @@ export default function PlaybookViewer() {
 
                     <button
                         onClick={handleSave}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
+                        className="keycap-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-mono text-xs font-medium text-emerald-300"
                     >
                         {savedToast ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
                         {savedToast ? 'Saved!' : 'Save Playbook'}
@@ -63,23 +65,23 @@ export default function PlaybookViewer() {
                 </div>
 
                 <textarea
-                    rows={18}
+                    rows={16}
                     value={editorContent}
                     onChange={(e) => setEditorContent(e.target.value)}
-                    className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3.5 font-mono text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                    className="w-full rounded-lg bg-[#070809] border border-white/12 p-3.5 font-mono text-xs text-[#f4f3f0] focus:outline-none focus:border-[#e0231c]"
                 />
             </div>
 
-            <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 space-y-3">
-                <h3 className="text-sm font-semibold text-white">Toolbox Assets</h3>
-                <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
+            <div className="rounded-xl border border-white/12 bg-[#0b0d11]/90 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] space-y-3">
+                <h3 className="font-mono text-xs uppercase tracking-[0.16em] text-[#f4f3f0]">Toolbox Assets</h3>
+                <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
                     {toolbox.map((t) => (
                         <div
                             key={t.filename}
-                            className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-1.5"
+                            className="rounded-lg bg-[#070809] border border-white/10 p-3 space-y-1.5"
                         >
-                            <div className="text-xs font-mono text-indigo-300">{t.filename}</div>
-                            <pre className="text-[11px] text-slate-300 whitespace-pre-wrap font-mono">
+                            <div className="text-xs font-mono text-[#ff6a3d]">{t.filename}</div>
+                            <pre className="text-[11px] text-[#8f9299] whitespace-pre-wrap font-mono">
                                 {t.content}
                             </pre>
                         </div>
